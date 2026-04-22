@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Water Surface</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #000; overflow: hidden;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+    overscroll-behavior: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    color: #fff;
+  }
+  canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0; }
+  #info {
+    position: fixed; left: 8px; top: 8px;
+    font: 11px/1.4 ui-monospace, monospace;
+    color: rgba(255,255,255,0.9);
+    pointer-events: none;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+    background: rgba(0,0,0,0.35);
+    padding: 4px 6px; border-radius: 4px;
+    white-space: pre;
+    max-width: 90vw;
+    z-index: 100;
+  }
+
+  /* === ロゴ === */
+  /* 水中から浮上する演出。位置は固定、不透明度・blur・tintで深度を表現 */
+  #logoWrap {
+    position: fixed;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(40vw, 240px); height: min(40vw, 240px);
+    pointer-events: auto;
+    cursor: pointer;
+    /* 初期状態: 水中深く */
+    opacity: 0;
+    filter: blur(12px) brightness(0.4) saturate(0.5);
+    transition: opacity 2.4s ease-out, filter 2.4s ease-out, transform 0.3s ease-out;
+    z-index: 10;
+  }
+  #logoWrap.surfaced {
+    opacity: 1;
+    filter: blur(0) brightness(1.1) saturate(1.05) drop-shadow(0 4px 12px rgba(255,255,255,0.4));
+  }
+  /* 浮上後の脈動(タップを誘う) */
+  #logoWrap.surfaced.pulse {
+    animation: pulse 2.6s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { transform: translate(-50%, -50%) scale(1); }
+    50%      { transform: translate(-50%, -50%) scale(1.04); }
+  }
+  #logoWrap.tapped {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.85);
+    transition: opacity 0.5s ease-out, transform 0.5s ease-out;
+  }
+  #logoWrap img, #logoWrap svg {
+    width: 100%; height: 100%; display: block;
+    /* 水面ぽく見せる軽いblueシフト */
+    -webkit-user-drag: none;
+  }
+  #logoWrap.menuOpen { display: none; }
+
+  /* === メニュー === */
+  #menu {
+    position: fixed; inset: 0;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+    gap: 12px;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom)) 16px;
+    box-sizing: border-box;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.6s ease-out;
+    z-index: 20;
+  }
+  #menu.show {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .menuItem {
+    position: relative;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(8px) saturate(1.2);
+    -webkit-backdrop-filter: blur(8px) saturate(1.2);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 18px;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.3);
+    cursor: pointer;
+    transition: transform 0.15s ease-out, background 0.2s, box-shadow 0.2s;
+    overflow: hidden;
+  }
+  .menuItem:active {
+    transform: scale(0.97);
+    background: rgba(255, 255, 255, 0.18);
+  }
+  .menuItem .icon {
+    font-size: clamp(28px, 7vw, 44px);
+    line-height: 1;
+    margin-bottom: 8px;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4));
+  }
+  .menuItem .label {
+    font-size: clamp(13px, 3.4vw, 18px);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.6);
+  }
+  /* 戻るボタン */
+  #backBtn {
+    position: fixed;
+    left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    padding: 10px 22px;
+    background: rgba(255,255,255,0.12);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.25);
+    border-radius: 999px;
+    color: #fff; font-size: 13px;
+    cursor: pointer;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.4s;
+    z-index: 30;
+  }
+  #backBtn.show { opacity: 1; pointer-events: auto; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="info">init...</div>
+
+<!-- ============================================================ -->
+<!--  ロゴ(中身を差し替えてください)                                -->
+<!--  下の <img id="logo" src="..."> の src 属性を                  -->
+<!--  自分のbase64 (data:image/png;base64,...) に置き換えるだけ。  -->
+<!--  あるいは <img> タグごと別の <svg> や <picture> に差し替えてもOK -->
+<!-- ============================================================ -->
+<div id="logoWrap" aria-label="logo">
+  <!-- ↓↓↓ ここがロゴ本体。差し替え対象 ↓↓↓ -->
+  <img id="logo" alt="logo" src="" />
+  <!-- ↑↑↑ src="data:image/png;base64,..." を埋めてください ↑↑↑ -->
+</div>
+
+<!-- メニュー -->
+<div id="menu" role="menu" aria-hidden="true">
+  <div class="menuItem" data-key="schedule" role="menuitem">
+    <div class="icon">📅</div><div class="label">スケジュール</div>
+  </div>
+  <div class="menuItem" data-key="news" role="menuitem">
+    <div class="icon">📰</div><div class="label">ニュース</div>
+  </div>
+  <div class="menuItem" data-key="ranking" role="menuitem">
+    <div class="icon">🏆</div><div class="label">ランキング</div>
+  </div>
+  <div class="menuItem" data-key="other" role="menuitem">
+    <div class="icon">✨</div><div class="label">その他</div>
+  </div>
+</div>
+<button id="backBtn" type="button">← 戻る</button>
+
+<script>
+"use strict";
+
+// =====================================================================
+//  ロゴのbase64フォールバック(差し替え用)
+//  上の <img id="logo"> の src が空だった場合だけ使われるダミーSVG。
+//  本番では <img id="logo" src="data:image/png;base64,..."> に直接書けば
+//  ここは触らなくてOK。
+// =====================================================================
+const LOGO_FALLBACK_DATA_URL = (() => {
+  const svg = `
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+    <defs>
+      <radialGradient id="g" cx="50%" cy="40%" r="60%">
+        <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95"/>
+        <stop offset="60%" stop-color="#e8f4ff" stop-opacity="0.85"/>
+        <stop offset="100%" stop-color="#9fc8e6" stop-opacity="0.7"/>
+      </radialGradient>
+    </defs>
+    <circle cx="120" cy="120" r="100" fill="url(#g)" stroke="rgba(255,255,255,0.6)" stroke-width="3"/>
+    <text x="120" y="138" text-anchor="middle" font-family="Georgia, serif"
+          font-size="64" font-weight="bold" fill="#1a3a5c"
+          letter-spacing="2">LOGO</text>
+  </svg>`;
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+})();
+{
+  const logoEl = document.getElementById('logo');
+  if (!logoEl.getAttribute('src')) logoEl.src = LOGO_FALLBACK_DATA_URL;
+}
+
+(() => {
+
+const canvas = document.getElementById('c');
+const info   = document.getElementById('info');
+
+// シミュレーション解像度はキャンバスのアスペクト比に合わせて決定
+// 長辺をSIM_LONGに固定、短辺をアスペクト比から計算
+const SIM_LONG = 512;
+let SIM_W = 384;
+let SIM_H = 384;
+function calcSimSize() {
+  const cw = Math.max(1, canvas.clientWidth);
+  const ch = Math.max(1, canvas.clientHeight);
+  const aspect = cw / ch;
+  if (aspect >= 1) {
+    SIM_W = SIM_LONG;
+    SIM_H = Math.max(64, Math.round(SIM_LONG / aspect));
+  } else {
+    SIM_H = SIM_LONG;
+    SIM_W = Math.max(64, Math.round(SIM_LONG * aspect));
+  }
+  // 偶数に丸める
+  SIM_W = SIM_W & ~1;
+  SIM_H = SIM_H & ~1;
+}
+calcSimSize();
+
+const DPR = Math.min(window.devicePixelRatio || 1, 2);
+function resize() {
+  const w = Math.floor(canvas.clientWidth  * DPR);
+  const h = Math.floor(canvas.clientHeight * DPR);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+  }
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ===== 入力 =====
+const drops = [];
+const pointers = new Map();
+let inputCount = 0;
+let engineLabel = 'init';
+let statusMsg = '';
+
+function setInfo() {
+  info.textContent = `${engineLabel}\ntaps: ${inputCount}\n${statusMsg}`;
+}
+
+function clientToUV(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  // WebGLのテクスチャ座標は左下原点なのでYを反転する
+  return [(cx - r.left) / r.width, 1.0 - (cy - r.top) / r.height];
+}
+function pushDrop(cx, cy, strength, radius) {
+  const [x, y] = clientToUV(cx, cy);
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  drops.push({ x, y, strength, radius });
+  inputCount++;
+  setInfo();
+}
+function startPointer(id, x, y) {
+  pointers.set(id, { x, y, t: performance.now() });
+  // radiusはテクセル単位(SIM_LONG=512に対して6テクセル)
+  pushDrop(x, y, 1.0, 6.0);
+}
+function movePointer(id, x, y) {
+  const p = pointers.get(id);
+  if (!p) return;
+  const now = performance.now();
+  const dx = x - p.x, dy = y - p.y;
+  const dist = Math.hypot(dx, dy);
+  if (now - p.t > 16 || dist > 8) {
+    const speed = Math.min(1.5, dist / 20);
+    pushDrop(x, y, 0.5 + speed * 0.6, 5.0 + speed * 2.5);
+    p.x = x; p.y = y; p.t = now;
+  }
+}
+function endPointer(id) { pointers.delete(id); }
+
+if (window.PointerEvent) {
+  // window 全体で波紋を発生させる(UI要素の上でもOK)
+  // ただしブラウザネイティブUI(infoパネル等)のpointer-events:noneは尊重される
+  window.addEventListener('pointerdown', e => {
+    // テキスト入力やボタンクリック自体は阻害したくないが、
+    // 全要素 pointer-events:auto なのでpreventDefaultはしない
+    startPointer(e.pointerId, e.clientX, e.clientY);
+  }, { passive: true });
+  window.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const evs = (e.getCoalescedEvents && e.getCoalescedEvents().length) ? e.getCoalescedEvents() : [e];
+    for (const ev of evs) movePointer(e.pointerId, ev.clientX, ev.clientY);
+  }, { passive: true });
+  const up = e => { if (!pointers.has(e.pointerId)) return; endPointer(e.pointerId); };
+  window.addEventListener('pointerup', up, { passive: true });
+  window.addEventListener('pointercancel', up, { passive: true });
+} else {
+  window.addEventListener('touchstart', e => {
+    for (const t of e.changedTouches) startPointer('t' + t.identifier, t.clientX, t.clientY);
+  }, { passive: true });
+  window.addEventListener('touchmove', e => {
+    for (const t of e.changedTouches) movePointer('t' + t.identifier, t.clientX, t.clientY);
+  }, { passive: true });
+  const tend = e => { for (const t of e.changedTouches) endPointer('t' + t.identifier); };
+  window.addEventListener('touchend', tend, { passive: true });
+  window.addEventListener('touchcancel', tend, { passive: true });
+}
+// canvasがブラウザのスクロール/ズームを起こさないように
+canvas.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+canvas.addEventListener('touchmove',  e => e.preventDefault(), { passive: false });
+document.addEventListener('gesturestart', e => e.preventDefault());
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+// ===== シーケンス: ロゴ浮上 → タップでメニュー =====
+const logoWrap = document.getElementById('logoWrap');
+const menuEl   = document.getElementById('menu');
+const backBtn  = document.getElementById('backBtn');
+
+let menuOpen = false;
+
+// 浮上前後で水面に演出として波紋を打つヘルパ
+function rippleAtUV(uvx, uvy, strength, radius) {
+  drops.push({ x: uvx, y: uvy, strength, radius });
+}
+
+// ロゴの中心UVを取得(画面リサイズに追従)
+function logoCenterUV() {
+  const r = logoWrap.getBoundingClientRect();
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  const cr = canvas.getBoundingClientRect();
+  return [
+    (cx - cr.left) / cr.width,
+    1.0 - (cy - cr.top) / cr.height,
+  ];
+}
+
+// 1.2秒後: 浮上開始(水面下から押し上げる小さな波紋)
+setTimeout(() => {
+  const [ux, uy] = logoCenterUV();
+  rippleAtUV(ux, uy, 0.9, 18.0);
+  logoWrap.classList.add('surfaced');
+}, 1200);
+
+// 浮上完了後(transition 2.4s): 脈動を開始
+setTimeout(() => {
+  logoWrap.classList.add('pulse');
+}, 1200 + 2400);
+
+// 脈動と同期して定期的に小さな波紋(浮上後の存在感)
+let pulseTimer = null;
+setTimeout(() => {
+  pulseTimer = setInterval(() => {
+    if (menuOpen) return;
+    const [ux, uy] = logoCenterUV();
+    // 中心の少し外側をリング状に小さく揺らす
+    const ang = Math.random() * Math.PI * 2;
+    const dist = 0.04 + Math.random() * 0.02;
+    rippleAtUV(ux + Math.cos(ang) * dist, uy + Math.sin(ang) * dist, 0.25, 5.0);
+  }, 1300);
+}, 1200 + 2400);
+
+// ロゴクリック → メニューを開く
+logoWrap.addEventListener('click', () => {
+  if (menuOpen) return;
+  menuOpen = true;
+  // 大きめの波紋で“沈み込む”演出
+  const [ux, uy] = logoCenterUV();
+  rippleAtUV(ux, uy, 1.6, 22.0);
+  logoWrap.classList.add('tapped');
+  setTimeout(() => {
+    logoWrap.classList.add('menuOpen');
+    menuEl.classList.add('show');
+    menuEl.setAttribute('aria-hidden', 'false');
+    backBtn.classList.add('show');
+  }, 350);
+});
+
+// メニュー項目クリック
+menuEl.querySelectorAll('.menuItem').forEach(el => {
+  el.addEventListener('click', (e) => {
+    const key = el.dataset.key;
+    // タップ位置に強めの波紋
+    const r = el.getBoundingClientRect();
+    const [ux, uy] = (() => {
+      const cr = canvas.getBoundingClientRect();
+      return [
+        (r.left + r.width/2  - cr.left) / cr.width,
+        1.0 - (r.top + r.height/2 - cr.top) / cr.height,
+      ];
+    })();
+    rippleAtUV(ux, uy, 1.2, 14.0);
+    // ここで本来は画面遷移する。デモなので情報パネルに表示
+    statusMsg = `selected: ${key}`;
+    setInfo();
+  });
+});
+
+// 戻るボタン → ロゴに戻る
+backBtn.addEventListener('click', () => {
+  if (!menuOpen) return;
+  menuOpen = false;
+  menuEl.classList.remove('show');
+  menuEl.setAttribute('aria-hidden', 'true');
+  backBtn.classList.remove('show');
+  // ロゴ復帰
+  logoWrap.classList.remove('menuOpen');
+  logoWrap.classList.remove('tapped');
+  setTimeout(() => {
+    const [ux, uy] = logoCenterUV();
+    rippleAtUV(ux, uy, 0.9, 16.0);
+  }, 60);
+});
+
+// ===== WebGL2 初期化 =====
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, premultipliedAlpha: true, preserveDrawingBuffer: false });
+if (!gl) {
+  engineLabel = 'WebGL2 unavailable';
+  statusMsg = 'this device does not support WebGL2';
+  setInfo();
+  return;
+}
+
+// 浮動小数点テクスチャ拡張を順に試す
+// RGBA16F + RGBA32F の両方を試す
+const extHF = gl.getExtension('EXT_color_buffer_half_float');
+const extF  = gl.getExtension('EXT_color_buffer_float');
+const extLF = gl.getExtension('OES_texture_float_linear'); // 線形補間が使えるかどうか
+
+// どの内部フォーマットを使うか決定
+// 優先順: RGBA16F (モバイルで広く対応) → RGBA32F
+let TEX_INTERNAL, TEX_TYPE;
+function pickFormat() {
+  // テスト用FBOで実際にレンダー可能か確認する
+  function testFormat(internal, type) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, 8, 8, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    gl.deleteTexture(tex);
+    return status === gl.FRAMEBUFFER_COMPLETE;
+  }
+  // 半精度 (HALF_FLOAT) を最優先
+  if (testFormat(gl.RGBA16F, gl.HALF_FLOAT)) {
+    return { internal: gl.RGBA16F, type: gl.HALF_FLOAT, name: 'RGBA16F' };
+  }
+  if (testFormat(gl.RGBA32F, gl.FLOAT)) {
+    return { internal: gl.RGBA32F, type: gl.FLOAT, name: 'RGBA32F' };
+  }
+  // 最終手段: RGBA8 にエンコードして使う(範囲が狭くなるが動く)
+  return { internal: gl.RGBA8, type: gl.UNSIGNED_BYTE, name: 'RGBA8(fallback)' };
+}
+const fmt = pickFormat();
+TEX_INTERNAL = fmt.internal;
+TEX_TYPE     = fmt.type;
+engineLabel = `WebGL2 (${fmt.name})`;
+setInfo();
+
+// ====== シェーダ ======
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    const log = gl.getShaderInfoLog(s);
+    console.error('Shader compile error:', log, src);
+    statusMsg = 'shader error: ' + log.split('\n')[0];
+    setInfo();
+    throw new Error('shader compile');
+  }
+  return s;
+}
+function program(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    console.error('Link error:', gl.getProgramInfoLog(p));
+    throw new Error('link');
+  }
+  return p;
+}
+
+const QUAD_VS = `#version 300 es
+in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+  v_uv = a_pos * 0.5 + 0.5;
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}`;
+
+// シミュレーション fragment shader
+// 入力: u_curr (現在の高さ場), u_prev (前ステップ)
+// RGBA16F の R チャンネルだけ使う(他は0)
+const SIM_FS = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 outColor;
+uniform sampler2D u_curr;
+uniform sampler2D u_prev;
+uniform vec2  u_texel;
+uniform float u_damping;
+uniform float u_c2;
+uniform int   u_dropCount;
+uniform vec4  u_drops[64]; // x, y, strength, radius
+
+void main() {
+  vec2 uv = v_uv;
+  float h  = texture(u_curr, uv).r;
+  float hp = texture(u_prev, uv).r;
+
+  vec2 tx = u_texel;
+  float l  = texture(u_curr, uv + vec2(-tx.x, 0.0)).r;
+  float r  = texture(u_curr, uv + vec2( tx.x, 0.0)).r;
+  float u  = texture(u_curr, uv + vec2(0.0, -tx.y)).r;
+  float d  = texture(u_curr, uv + vec2(0.0,  tx.y)).r;
+  float lu = texture(u_curr, uv + vec2(-tx.x,-tx.y)).r;
+  float ru = texture(u_curr, uv + vec2( tx.x,-tx.y)).r;
+  float ld = texture(u_curr, uv + vec2(-tx.x, tx.y)).r;
+  float rd = texture(u_curr, uv + vec2( tx.x, tx.y)).r;
+  float lap = (4.0*(l+r+u+d) + (lu+ru+ld+rd) - 20.0*h) / 6.0;
+
+  float hNew = (2.0 * h - hp) * u_damping + u_c2 * lap;
+
+  // 端の吸収
+  float fx = min(uv.x, 1.0 - uv.x);
+  float fy = min(uv.y, 1.0 - uv.y);
+  float edge = clamp(min(fx, fy) / 0.02, 0.0, 1.0);
+  hNew *= mix(0.92, 1.0, edge);
+
+  // 波源注入: 距離はテクセル単位で計算する(縦横でアスペクト比を補正)
+  // dv をテクセル単位に変換すれば、必ず円形になる
+  float inject = 0.0;
+  for (int i = 0; i < 64; i++) {
+    if (i >= u_dropCount) break;
+    vec4 dp = u_drops[i];
+    vec2 dv = (uv - dp.xy) / u_texel; // テクセル単位の距離
+    float r2 = dot(dv, dv);
+    float s2 = dp.w * dp.w; // dp.w もテクセル単位の半径
+    inject -= dp.z * exp(-r2 / s2);
+  }
+  hNew += inject;
+
+  outColor = vec4(hNew, 0.0, 0.0, 1.0);
+}`;
+
+// 描画 fragment shader
+const RENDER_FS = `#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 outColor;
+uniform sampler2D u_state;
+uniform vec2 u_texel;
+uniform float u_debug; // 0..1: 1にすると高さ場をそのまま可視化(デバッグ用)
+
+vec3 sky(vec3 dir) {
+  vec3 d = normalize(dir);
+  float t = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 horizon = vec3(0.78, 0.86, 0.92);
+  vec3 zenith  = vec3(0.18, 0.32, 0.55);
+  vec3 col = mix(horizon, zenith, pow(t, 0.6));
+  vec3 sunDir = normalize(vec3(0.3, 0.85, 0.45));
+  float s = max(dot(d, sunDir), 0.0);
+  float sun = pow(s, 256.0) * 8.0 + pow(s, 32.0) * 0.6;
+  col += vec3(1.0, 0.95, 0.85) * sun;
+  float cloud = pow(max(d.y, 0.0), 2.0) * 0.08
+              * (0.5 + 0.5 * sin(d.x * 6.0 + d.z * 4.0));
+  col += vec3(cloud);
+  return col;
+}
+vec3 waterDepthColor(vec2 uv) {
+  float g = 0.5 + 0.5 * sin(uv.x * 8.0) * sin(uv.y * 8.0);
+  vec3 deep    = vec3(0.02, 0.10, 0.16);
+  vec3 shallow = vec3(0.05, 0.22, 0.30);
+  return mix(deep, shallow, g * 0.4);
+}
+
+void main() {
+  vec2 uv = v_uv;
+  vec2 tx = u_texel;
+  float hL = texture(u_state, uv - vec2(tx.x, 0.0)).r;
+  float hR = texture(u_state, uv + vec2(tx.x, 0.0)).r;
+  float hD = texture(u_state, uv - vec2(0.0, tx.y)).r;
+  float hU = texture(u_state, uv + vec2(0.0, tx.y)).r;
+  float h  = texture(u_state, uv).r;
+
+  // デバッグ可視化モード
+  if (u_debug > 0.5) {
+    float v = h * 4.0;
+    outColor = vec4(0.5 + v, 0.5 - abs(v) * 0.5, 0.5 - v, 1.0);
+    return;
+  }
+
+  float scale = 6.0;
+  vec3 n = normalize(vec3(-(hR - hL) * scale, -(hU - hD) * scale, 1.0));
+  vec3 V = vec3(0.0, 0.0, 1.0);
+  vec3 R = reflect(-V, n);
+  vec3 reflCol = sky(vec3(R.x, R.z, R.y));
+
+  vec2 refrUV = uv + n.xy * 0.025;
+  vec3 refrCol = waterDepthColor(refrUV);
+  float caustic = clamp(1.0 - (hL + hR + hU + hD - 4.0 * h) * 18.0, 0.6, 1.6);
+  refrCol *= caustic;
+
+  float F0 = 0.02;
+  float cosT = clamp(dot(n, V), 0.0, 1.0);
+  float F = F0 + (1.0 - F0) * pow(1.0 - cosT, 5.0);
+  vec3 col = mix(refrCol, reflCol, F);
+
+  vec3 sunDir = normalize(vec3(0.3, 0.45, 0.85));
+  vec3 H = normalize(sunDir + V);
+  float spec = pow(max(dot(n, H), 0.0), 220.0) * 1.6;
+  col += vec3(1.0, 0.97, 0.9) * spec;
+
+  vec2 cv = uv - vec2(0.5);
+  float vig = 1.0 - dot(cv, cv) * 0.35;
+  col *= vig;
+
+  col = pow(max(col, vec3(0.0)), vec3(1.0/2.2));
+  outColor = vec4(col, 1.0);
+}`;
+
+const simProg    = program(QUAD_VS, SIM_FS);
+const renderProg = program(QUAD_VS, RENDER_FS);
+
+// クワッド
+const vao = gl.createVertexArray();
+gl.bindVertexArray(vao);
+const vbo = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+function bindAttrib(prog) {
+  const loc = gl.getAttribLocation(prog, 'a_pos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+}
+
+function makeStateTex() {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, TEX_INTERNAL, SIM_W, SIM_H, 0, gl.RGBA, TEX_TYPE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return tex;
+}
+function makeFBO(tex) {
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  if (st !== gl.FRAMEBUFFER_COMPLETE) {
+    console.error('FBO incomplete:', st);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return fbo;
+}
+
+let texPrev, fboPrev, texCurr, fboCurr, texNext, fboNext;
+
+function buildSimTextures() {
+  // 古いものがあれば破棄
+  for (const t of [texPrev, texCurr, texNext]) if (t) gl.deleteTexture(t);
+  for (const f of [fboPrev, fboCurr, fboNext]) if (f) gl.deleteFramebuffer(f);
+  texPrev = makeStateTex(); fboPrev = makeFBO(texPrev);
+  texCurr = makeStateTex(); fboCurr = makeFBO(texCurr);
+  texNext = makeStateTex(); fboNext = makeFBO(texNext);
+  // 0クリア
+  for (const f of [fboPrev, fboCurr, fboNext]) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.viewport(0, 0, SIM_W, SIM_H);
+    gl.clearColor(0,0,0,1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+}
+buildSimTextures();
+
+// リサイズ時にアスペクト比が大きく変わったらシミュ解像度を作り直す
+let lastSimW = SIM_W, lastSimH = SIM_H;
+function maybeRebuildSim() {
+  calcSimSize();
+  if (SIM_W !== lastSimW || SIM_H !== lastSimH) {
+    lastSimW = SIM_W; lastSimH = SIM_H;
+    buildSimTextures();
+  }
+}
+window.addEventListener('resize', maybeRebuildSim);
+window.addEventListener('orientationchange', maybeRebuildSim);
+
+// 自己診断: シミュレーションFBOに何か書いて読み戻して、書き込みが効いているか確認
+function selfTest() {
+  // 中央に値を書くシェーダを使うのは大変なので、clearで埋めて読み戻す
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fboCurr);
+  gl.viewport(0, 0, SIM_W, SIM_H);
+  gl.clearColor(0.5, 0.0, 0.0, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+
+  // readPixels はFLOAT経路で読み戻す
+  const buf = new Float32Array(4);
+  try {
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    // 読み戻しはFLOAT非対応の場合があるので、try
+    gl.readPixels(SIM_W/2|0, SIM_H/2|0, 1, 1, gl.RGBA, gl.FLOAT, buf);
+    if (buf[0] > 0.4 && buf[0] < 0.6) {
+      statusMsg = `selftest OK r=${buf[0].toFixed(3)}`;
+    } else {
+      statusMsg = `selftest readback unexpected r=${buf[0].toFixed(3)}`;
+    }
+  } catch (e) {
+    statusMsg = 'readback unsupported (sim still likely OK)';
+  }
+  // クリア
+  gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  setInfo();
+}
+selfTest();
+
+// uniform locations
+const uSimCurr  = gl.getUniformLocation(simProg, 'u_curr');
+const uSimPrev  = gl.getUniformLocation(simProg, 'u_prev');
+const uSimTexel = gl.getUniformLocation(simProg, 'u_texel');
+const uSimDamp  = gl.getUniformLocation(simProg, 'u_damping');
+const uSimC2    = gl.getUniformLocation(simProg, 'u_c2');
+const uSimDropN = gl.getUniformLocation(simProg, 'u_dropCount');
+const uSimDrops = gl.getUniformLocation(simProg, 'u_drops');
+
+const uRenState = gl.getUniformLocation(renderProg, 'u_state');
+const uRenTexel = gl.getUniformLocation(renderProg, 'u_texel');
+const uRenDebug = gl.getUniformLocation(renderProg, 'u_debug');
+
+// URLパラメータ ?debug で高さ場可視化
+const DEBUG = /[?&]debug\b/.test(location.search);
+
+const MAX_DROPS = 64;
+
+function step() {
+  resize();
+
+  // drops 取り出し
+  const n = Math.min(drops.length, MAX_DROPS);
+  const arr = new Float32Array(MAX_DROPS * 4);
+  for (let i = 0; i < n; i++) {
+    arr[i*4+0] = drops[i].x;
+    arr[i*4+1] = drops[i].y;
+    arr[i*4+2] = drops[i].strength;
+    arr[i*4+3] = drops[i].radius;
+  }
+  drops.length = 0;
+
+  // シミュレーション 2サブステップ
+  gl.useProgram(simProg);
+  gl.bindVertexArray(vao);
+  bindAttrib(simProg);
+  gl.viewport(0, 0, SIM_W, SIM_H);
+  gl.uniform2f(uSimTexel, 1.0 / SIM_W, 1.0 / SIM_H);
+  gl.uniform1f(uSimDamp, 0.9965);
+  gl.uniform1f(uSimC2, 0.49);
+
+  for (let s = 0; s < 2; s++) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboNext);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texCurr);
+    gl.uniform1i(uSimCurr, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, texPrev);
+    gl.uniform1i(uSimPrev, 1);
+
+    if (s === 0) {
+      gl.uniform1i(uSimDropN, n);
+      gl.uniform4fv(uSimDrops, arr);
+    } else {
+      gl.uniform1i(uSimDropN, 0);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // 循環: prev <- curr, curr <- next, next <- 旧prev
+    const tp = texPrev, fp = fboPrev;
+    texPrev = texCurr; fboPrev = fboCurr;
+    texCurr = texNext; fboCurr = fboNext;
+    texNext = tp;      fboNext = fp;
+  }
+
+  // 描画
+  gl.useProgram(renderProg);
+  bindAttrib(renderProg);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D, texCurr);
+  gl.uniform1i(uRenState, 0);
+  gl.uniform2f(uRenTexel, 1.0 / SIM_W, 1.0 / SIM_H);
+  gl.uniform1f(uRenDebug, DEBUG ? 1.0 : 0.0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+  requestAnimationFrame(step);
+}
+requestAnimationFrame(step);
+
+})();
+</script>
+</body>
+</html>
